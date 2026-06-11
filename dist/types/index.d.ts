@@ -41,6 +41,9 @@ export interface IMemory {
     tags?: string[];
     status?: MemoryStatus;
     referenceCount?: number;
+    embedding?: number[] | null;
+    embeddingModelUsed?: string;
+    vectorSearchEnabled?: boolean;
     createdAt?: Date;
     updatedAt?: Date;
 }

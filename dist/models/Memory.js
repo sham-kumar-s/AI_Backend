@@ -80,6 +80,20 @@ const memorySchema = new Schema({
         type: Number,
         default: 1,
     },
+    // Phase 6: Vector embedding for similarity search
+    embedding: {
+        type: [Number],
+        default: null,
+        index: false, // Not indexed in MongoDB, only in Qdrant
+    },
+    embeddingModelUsed: {
+        type: String,
+        default: "nomic-embed-text",
+    },
+    vectorSearchEnabled: {
+        type: Boolean,
+        default: true,
+    },
 }, { timestamps: true });
 // Index for efficient querying
 memorySchema.index({ userId: 1, type: 1 });

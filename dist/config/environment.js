@@ -10,6 +10,9 @@ export const env = {
     OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL || "http://localhost:11434",
     OLLAMA_MODEL: process.env.OLLAMA_MODEL || "llama2",
     OLLAMA_MEMORY_MODEL: process.env.OLLAMA_MEMORY_MODEL || "llama2",
+    // Qdrant Vector Database
+    QDRANT_HOST: process.env.QDRANT_HOST || "localhost",
+    QDRANT_PORT: parseInt(process.env.QDRANT_PORT || "6333", 10),
     // CORS
     CORS_ORIGIN: process.env.CORS_ORIGIN || "http://localhost:5173",
     // Utilities

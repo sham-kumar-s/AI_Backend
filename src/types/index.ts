@@ -52,6 +52,10 @@ export interface IMemory {
   tags?: string[]; // Auto-generated tags for categorization (e.g., ["programming", "language", "java"])
   status?: MemoryStatus; // Memory status (active, obsolete, archived, contradicted)
   referenceCount?: number; // Number of times this memory was referenced/repeated
+  // Phase 6: Vector Embeddings for Similarity Search
+  embedding?: number[] | null; // Vector embedding (768 dimensions for nomic-embed-text)
+  embeddingModelUsed?: string; // Model used for embedding (e.g., "nomic-embed-text")
+  vectorSearchEnabled?: boolean; // Whether this memory is searchable via vectors
   createdAt?: Date;
   updatedAt?: Date;
 }

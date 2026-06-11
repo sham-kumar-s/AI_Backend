@@ -1,12 +1,16 @@
 import { Memory } from "../models/Memory.js";
 import { MemoryCategory } from "../types/index.js";
+import { embeddingService } from "./embedding.service.js";
+import { qdrantService } from "./qdrant.service.js";
+import { promptService } from "./prompt.service.js";
 import { memoryExtractor } from "./memory/extractor.js";
 import { memoryQualityManager } from "./memory/quality.js";
 import { memoryCategorizer } from "./memory/categorizer.js";
 import { keyGenerator } from "./memory/keyGenerator.js";
 class MemoryService {
     /**
-     * Retrieve relevant memories for a user
+     * Retrieve relevant memories for a user (importance-based)
+     * Fallback method for when vector search is not available
      * @param userId - The user's ID
      * @param limit - Maximum number of memories to retrieve
      * @returns Array of memories sorted by importance
@@ -51,13 +55,67 @@ class MemoryService {
         }
     }
     /**
-     * Save a memory to the database
-     * Phase 5: Include metadata (normalizedValue, confidence, tags, status)
+     * Retrieve relevant memories using vector similarity search
+     * Phase 6: Vector-based memory retrieval
+     * @param userId - User ID
+     * @param queryText - Text to search for similar memories
+     * @param limit - Maximum number of results (default 5)
+     * @returns Array of relevant memories sorted by similarity
      */
-    async saveMemory(userId, username = null, type, content, importance = 5, memoryKey = null, category = MemoryCategory.MULTI_VALUE, value = null, normalizedValue = null, sourceMessage = null, confidence = 0.75, tags = [], status = "active", referenceCount = 1) {
+    async getRelevantMemoriesByVector(userId, queryText, limit = 5) {
+        try {
+            // Generate embedding for query
+            const queryEmbedding = await embeddingService.generateEmbedding(queryText);
+            if (queryEmbedding.length === 0) {
+                console.log("⚠️  Failed to generate query embedding, returning top memories by importance");
+                return this.getRelevantMemories(userId, limit);
+            }
+            // Search Qdrant for similar memories
+            const similarMemories = await qdrantService.searchMemories(queryEmbedding, userId, limit);
+            if (similarMemories.length === 0) {
+                console.log("ℹ️  No similar memories found in vector search");
+                return [];
+            }
+            // Fetch full memory documents from MongoDB
+            const memoryIds = similarMemories.map((m) => m.memoryId);
+            const memories = await Memory.find({
+                userId,
+                memoryKey: { $in: memoryIds },
+            })
+                .sort({ referenceCount: -1 })
+                .lean();
+            console.log(`✅ Retrieved ${memories.length} memories via vector search`);
+            return memories.map((memory) => ({
+                ...memory,
+                _id: memory._id.toString(),
+            }));
+        }
+        catch (error) {
+            console.error("❌ Error retrieving memories by vector:", error);
+            return [];
+        }
+    }
+    /**
+     * Save a memory to the database WITH vector embedding
+     * Phase 5: Include metadata (normalizedValue, confidence, tags, status)
+     * Phase 6: Generate and store embedding
+     */
+    async saveMemory(userId, username = null, type, content, importance = 5, memoryKey = null, category = MemoryCategory.MULTI_VALUE, value = null, normalizedValue = null, sourceMessage = null, confidence = 0.75, tags = [], status = "active", referenceCount = 1, embedding = null // New: embedding vector
+    ) {
         try {
             // Validate importance
             const normalizedImportance = Math.min(10, Math.max(1, importance));
+            // Generate embedding if not provided
+            let memoryEmbedding = embedding;
+            if (!memoryEmbedding || memoryEmbedding.length === 0) {
+                try {
+                    memoryEmbedding = await embeddingService.generateEmbedding(content);
+                }
+                catch (embeddingError) {
+                    console.warn("⚠️  Failed to generate embedding, continuing without vector...", embeddingError);
+                    memoryEmbedding = null;
+                }
+            }
             const memory = new Memory({
                 userId,
                 username,
@@ -76,9 +134,23 @@ class MemoryService {
                 tags,
                 status,
                 referenceCount,
+                // Phase 6: Vector embedding
+                embedding: memoryEmbedding,
+                embeddingModelUsed: "nomic-embed-text",
+                vectorSearchEnabled: memoryEmbedding && memoryEmbedding.length > 0,
             });
             await memory.save();
-            console.log(`✅ Memory saved: ${content.substring(0, 50)}... [confidence: ${confidence.toFixed(2)}, refs: ${referenceCount}]`);
+            // Store in Qdrant for vector search
+            if (memoryEmbedding && memoryEmbedding.length > 0) {
+                try {
+                    await qdrantService.storeMemory(memory._id.toString(), userId, content, memoryEmbedding, category);
+                }
+                catch (qdrantError) {
+                    console.warn("⚠️  Failed to store memory in Qdrant:", qdrantError);
+                    // Continue - memory is still stored in MongoDB
+                }
+            }
+            console.log(`✅ Memory saved: ${content.substring(0, 50)}... [confidence: ${confidence.toFixed(2)}, embedding: ${memoryEmbedding && memoryEmbedding.length > 0 ? "✓" : "✗"}]`);
             return {
                 ...memory.toObject(),
                 _id: memory._id.toString(),
@@ -297,7 +369,7 @@ class MemoryService {
         return null;
     }
     /**
-     * Build system prompt from memories
+     * Build system prompt from memories (backward compatible method)
      * @param userId - The user's ID
      * @returns Formatted system prompt
      */
@@ -316,6 +388,37 @@ class MemoryService {
         catch (error) {
             console.error("❌ Error building system prompt:", error);
             return "You are a helpful AI assistant.";
+        }
+    }
+    /**
+     * Build system prompt with relevant memories and conversation context
+     * Phase 6: ChatGPT-style context building
+     * @param userId - User ID
+     * @param userMessage - Current user message
+     * @param recentMessages - Recent conversation messages
+     * @returns Complete system prompt with context
+     */
+    async buildPromptWithMemories(userId, userMessage, recentMessages = []) {
+        try {
+            // Retrieve top 5 relevant memories using vector search
+            const relevantMemories = await this.getRelevantMemoriesByVector(userId, userMessage, 5);
+            // Format memories for prompt
+            const formattedMemories = relevantMemories.map((mem) => ({
+                memory: mem.content,
+                category: mem.category || "general",
+                similarity: 0.9, // Placeholder - actual similarity from Qdrant
+            }));
+            // Build complete prompt
+            const prompt = promptService.buildSystemPrompt(formattedMemories, recentMessages, userMessage);
+            // Validate and truncate if needed
+            const validPrompt = promptService.truncatePrompt(prompt);
+            console.log(`✅ Built prompt with ${formattedMemories.length} memories (size: ${validPrompt.length} chars)`);
+            return validPrompt;
+        }
+        catch (error) {
+            console.error("❌ Error building prompt with memories:", error);
+            // Fallback to simple prompt
+            return promptService.buildSimpleChatPrompt(userMessage);
         }
     }
     /**
